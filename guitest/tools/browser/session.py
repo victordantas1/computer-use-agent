@@ -1,8 +1,10 @@
-"""Ciclo de vida do browser, captura de evidências e primitivas de ação.
+"""Ciclo de vida da sessão, captura de evidências e primitivas de ação.
 
-Um `Browser` por sessão, um `BrowserContext` por caso de teste. As tools são
-wrappers finos sobre os métodos desta classe — toda a lógica de sincronização,
-resolução de refs e registro de evidências mora aqui.
+Um `BrowserContext` por caso de teste. O `Browser` pode ser próprio desta
+sessão (uso standalone, via `start()`) ou compartilhado entre várias sessões
+via `BrowserManager` (uso com agente singleton) — ver `manager.py`. As tools
+são wrappers finos sobre os métodos desta classe — toda a lógica de
+sincronização, resolução de refs e registro de evidências mora aqui.
 """
 
 from __future__ import annotations
@@ -49,12 +51,16 @@ class SessionConfig:
 
 
 class BrowserSession:
-    def __init__(self, config: SessionConfig) -> None:
+    def __init__(self, config: SessionConfig, browser: Browser | None = None) -> None:
         self.cfg = config
         self.cfg.run_dir.mkdir(parents=True, exist_ok=True)
 
         self._pw: Playwright | None = None
-        self._browser: Browser | None = None
+        self._browser: Browser | None = browser
+        # True quando esta sessão lançou seu próprio Browser (uso standalone,
+        # via start()) — só então close() deve derrubá-lo. Quando o Browser
+        # vem de um BrowserManager compartilhado, close() mexe só no context.
+        self._owns_browser: bool = browser is None
         self.context: BrowserContext | None = None
         self._page: Page | None = None
 
@@ -73,16 +79,27 @@ class BrowserSession:
     # ------------------------------------------------------------------ setup
 
     async def start(self) -> None:
+        """Só necessário no uso standalone (sem BrowserManager): lança um
+        Browser dedicado a esta sessão. Quando o Browser já veio injetado
+        (fluxo por-request via BrowserManager.new_session), é no-op."""
+        if self._browser is not None:
+            return
         self._pw = await async_playwright().start()
         self._browser = await self._pw.chromium.launch(headless=self.cfg.headless)
 
     async def close(self) -> None:
-        for closer in (self.context, self._browser):
-            if closer:
-                try:
-                    await closer.close()
-                except PWError:
-                    pass
+        if self.context:
+            try:
+                await self.context.close()
+            except PWError:
+                pass
+        if not self._owns_browser:
+            return
+        if self._browser:
+            try:
+                await self._browser.close()
+            except PWError:
+                pass
         if self._pw:
             await self._pw.stop()
 

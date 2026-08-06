@@ -1,9 +1,12 @@
 """Fábrica das browser tools.
 
-A sessão é injetada por closure, nunca por variável global: assim dá para rodar
-N casos de teste em paralelo, cada um com seu próprio BrowserSession, e ainda
-manter as tools como objetos LangChain comuns que os subagents do DeepAgents
-consomem sem adaptação.
+A sessão é injetada por closure — nunca por variável global mutável — em
+`s`, que pode ser uma `BrowserSession` concreta (uso standalone, uma sessão
+por chamada de `make_browser_tools`) ou o proxy de `context.py` (uso com
+agente singleton: as tools são construídas uma única vez e `s` resolve a
+sessão da request atual em tempo de chamada, via `session_scope()`). Em
+ambos os casos as tools continuam sendo objetos LangChain comuns que os
+subagents do DeepAgents consomem sem adaptação.
 """
 
 from __future__ import annotations
@@ -11,13 +14,16 @@ from __future__ import annotations
 from langchain_core.tools import BaseTool, tool
 
 from .assertions import make_assertion_tools
+from .context import current_session_proxy
 from .interaction import make_interaction_tools
 from .navigation import make_navigation_tools
 from .observation import make_observation_tools
 from .session import BrowserSession, SessionConfig
 
 
-def make_session_tools(s: BrowserSession) -> list[BaseTool]:
+def make_session_tools(s: BrowserSession | None = None) -> list[BaseTool]:
+    s = s if s is not None else current_session_proxy
+
     @tool
     async def test_case_begin(case_id: str, storage_state: str = "") -> str:
         """Inicia um caso de teste em um contexto de browser limpo e isolado.
@@ -54,7 +60,7 @@ def make_session_tools(s: BrowserSession) -> list[BaseTool]:
 
 
 def make_browser_tools(
-    session: BrowserSession,
+    session: BrowserSession | None = None,
     *,
     include_assertions: bool = True,
     include_session_control: bool = True,
@@ -64,15 +70,23 @@ def make_browser_tools(
     O Test Executor recebe tudo. Um subagent de exploração livre pode receber
     `include_assertions=False` e `include_session_control=False`, ficando apenas
     com navegação, interação e observação.
+
+    Args:
+        session: se informada, as tools ficam ligadas a essa BrowserSession
+            específica (uso standalone/scripts). Se omitida (o padrão para um
+            agente singleton), as tools resolvem a sessão ativa via
+            `context.current_session_proxy` — trocada por request através de
+            `context.session_scope()`. Ver docs/request-isolation-spec.md.
     """
+    s = session if session is not None else current_session_proxy
     tools: list[BaseTool] = []
-    tools += make_observation_tools(session)
-    tools += make_navigation_tools(session)
-    tools += make_interaction_tools(session)
+    tools += make_observation_tools(s)
+    tools += make_navigation_tools(s)
+    tools += make_interaction_tools(s)
     if include_assertions:
-        tools += make_assertion_tools(session)
+        tools += make_assertion_tools(s)
     if include_session_control:
-        tools += make_session_tools(session)
+        tools += make_session_tools(s)
     return tools
 
 
